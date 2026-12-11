@@ -615,16 +615,23 @@
     }
   }
 
+  function installHistoryTrap() {
+    if (!isStudyHoursLocked() || state.historyLocked) return;
+    try {
+      const url = window.location.href;
+      window.history.pushState({ studylockRole: 'back' }, '', url);
+      window.history.pushState({ studylockRole: 'active' }, '', url);
+      window.history.pushState({ studylockRole: 'forward' }, '', url);
+      state.historyLocked = true;
+      window.history.back();
+    } catch {
+      // Ignore history restrictions
+    }
+  }
+
   function armExitGuards(requestFullscreen = false) {
     if (!isStudyHoursLocked()) return;
-    if (!state.historyLocked) {
-      try {
-        window.history.pushState({ studylockGuard: true }, '', window.location.href);
-        state.historyLocked = true;
-      } catch {
-        // Ignore history restrictions
-      }
-    }
+    installHistoryTrap();
     if (requestFullscreen && !document.fullscreenElement) {
       document.documentElement.requestFullscreen?.()
         .then(() => {
@@ -683,7 +690,8 @@
 
   const WARNING_CONTEXT_LABELS = {
     tab: 'Leaving the StudyLock tab is restricted during Study Hours.',
-    back: 'Navigating away with browser Back is blocked during Study Hours.',
+    back: 'Navigating back with browser Back is blocked during Study Hours.',
+    forward: 'Navigating forward with browser Forward is blocked during Study Hours.',
     fullscreen: 'Exiting Study Fullscreen is restricted during Study Hours.',
     reload: 'Reloading the page does not clear Study Hours.',
     shortcut: 'Navigation and refresh shortcuts are restricted during Study Hours.',
@@ -953,17 +961,25 @@
     }
   });
 
+  document.addEventListener('pointerdown', () => {
+    if (isStudyHoursLocked() && !state.historyLocked) {
+      installHistoryTrap();
+    }
+  });
+
   document.addEventListener('keydown', (event) => {
     if (!state.user) return;
     const keyLower = (event.key || '').toLowerCase();
     const isReloadOrCloseShortcut =
       event.key === 'F5' ||
       ((event.ctrlKey || event.metaKey) && (keyLower === 'r' || keyLower === 'w')) ||
-      (event.altKey && event.key === 'ArrowLeft');
+      (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'));
 
     if (isStudyHoursLocked() && isReloadOrCloseShortcut) {
       event.preventDefault();
-      attemptRestrictedExit('shortcut');
+      attemptRestrictedExit(
+        event.key === 'ArrowLeft' ? 'back' : event.key === 'ArrowRight' ? 'forward' : 'shortcut'
+      );
       return;
     }
 
@@ -983,17 +999,35 @@
     }
   });
 
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', (event) => {
     if (!isStudyHoursLocked()) {
       state.historyLocked = false;
       return;
     }
-    try {
-      window.history.pushState({ studylockGuard: true }, '', window.location.href);
-      state.historyLocked = true;
-    } catch {
-      // Ignore history restrictions
+    const role = event.state && event.state.studylockRole;
+    if (role === 'active') {
+      return;
     }
+    if (role === 'back') {
+      try {
+        window.history.forward();
+      } catch {
+        // Ignore
+      }
+      attemptRestrictedExit('back');
+      return;
+    }
+    if (role === 'forward') {
+      try {
+        window.history.back();
+      } catch {
+        // Ignore
+      }
+      attemptRestrictedExit('forward');
+      return;
+    }
+    state.historyLocked = false;
+    installHistoryTrap();
     attemptRestrictedExit('back');
   });
 
