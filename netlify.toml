@@ -1,0 +1,41 @@
+[[redirects]]
+  from = "/api/*"
+  to = "https://studylock-api.onrender.com/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/server.py"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/db.py"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/test_server.py"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/requirements.txt"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/Procfile"
+  to = "/404"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/render.yaml"
+  to = "/404"
+  status = 404
+  force = true
