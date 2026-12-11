@@ -153,9 +153,18 @@ class StudyLockServerTest(unittest.TestCase):
         if os.path.exists(TMP_DB.name):
             os.unlink(TMP_DB.name)
 
-    def request(self, method: str, path: str, body: dict | None = None, cookie: str | None = None):
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | None = None,
+        cookie: str | None = None,
+        extra_headers: dict | None = None,
+    ):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         headers = {}
+        if extra_headers:
+            headers.update(extra_headers)
         raw_body = None
         if body is not None:
             raw_body = json.dumps(body).encode("utf-8")
@@ -189,6 +198,11 @@ class StudyLockServerTest(unittest.TestCase):
         health = json.loads(raw)
         self.assertEqual(health["database"], "sqlite")
         self.assertIn("databaseName", health)
+
+        for head_path in ("/", "/api/health"):
+            status, _, data = self.request("HEAD", head_path)
+            self.assertEqual(status, 200, f"Expected 200 for HEAD {head_path}")
+            self.assertEqual(data, b"")
 
     def test_gmail_and_username_auth_lifecycle_and_isolation(self):
         # Unauthenticated requests blocked
@@ -458,6 +472,29 @@ class StudyLockServerTest(unittest.TestCase):
             self.assertEqual(headers.get("Location"), "/")
             set_cookie_header = headers.get("Set-Cookie", "")
             self.assertIn("studylock_session=", set_cookie_header)
+
+        # Verify reverse-proxy Host + X-Forwarded-Proto fallback when GOOGLE_REDIRECT_URI is unset
+        proxy_env = {
+            "GOOGLE_CLIENT_ID": "test-client-id.apps.googleusercontent.com",
+            "GOOGLE_CLIENT_SECRET": "test-client-secret",
+            "GOOGLE_REDIRECT_URI": "",
+        }
+        with mock.patch.dict(os.environ, proxy_env, clear=False):
+            status, headers, _ = self.request(
+                "GET",
+                "/api/auth/google/login",
+                extra_headers={
+                    "Host": "studylock.onrender.com",
+                    "X-Forwarded-Proto": "https",
+                },
+            )
+            self.assertEqual(status, 302)
+            proxy_query = parse_qs(urlparse(headers.get("Location", "")).query)
+            self.assertEqual(
+                proxy_query["redirect_uri"][0],
+                "https://studylock.onrender.com/api/auth/google/callback",
+            )
+            self.assertIn("Secure", headers.get("Set-Cookie", ""))
             session_cookie = [
                 part.strip().split(";", 1)[0]
                 for part in set_cookie_header.split(",")

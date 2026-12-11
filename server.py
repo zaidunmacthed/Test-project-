@@ -96,12 +96,11 @@ def get_store() -> StudyLockStore:
     return _STORE
 
 
-def get_google_config() -> tuple[str, str, str]:
+def get_google_config(redirect_uri_fallback: str | None = None) -> tuple[str, str, str]:
     client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
     client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
-    redirect_uri = os.environ.get(
-        "GOOGLE_REDIRECT_URI", f"http://localhost:{PORT}/api/auth/google/callback"
-    ).strip()
+    fallback = redirect_uri_fallback or f"http://localhost:{PORT}/api/auth/google/callback"
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI", "").strip() or fallback
     return client_id, client_secret, redirect_uri
 
 
@@ -183,7 +182,8 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             for key, val in extra_headers:
                 self.send_header(key, val)
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def send_error_json(self, status: int, message: str) -> None:
         self.send_json(status, {"error": message})
@@ -254,8 +254,19 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             return None
         return user
 
+    def get_public_base_url(self) -> str:
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "http"
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip()
+        if not host:
+            host = f"localhost:{PORT}"
+        return f"{proto}://{host}"
+
     def build_cookie(self, name: str, value: str, max_age: int) -> str:
-        return f"{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}"
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        secure_attr = "; Secure" if proto == "https" else ""
+        return f"{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure_attr}"
 
     def build_session_cookie(self, token: str, max_age: int = SESSION_TTL_SECONDS) -> str:
         return self.build_cookie(SESSION_COOKIE_NAME, token, max_age)
@@ -272,7 +283,8 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
             return
 
         if path.startswith("/assets/"):
@@ -292,7 +304,8 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            if self.command != "HEAD":
+                self.wfile.write(data)
             return
 
         self.send_error_json(404, "Not found")
@@ -304,7 +317,9 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             )
             return
 
-        client_id, _, redirect_uri = get_google_config()
+        client_id, _, redirect_uri = get_google_config(
+            f"{self.get_public_base_url()}/api/auth/google/callback"
+        )
         state = secrets.token_urlsafe(24)
         get_store().save_oauth_state(state, OAUTH_STATE_TTL_SECONDS)
 
@@ -364,7 +379,9 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             )
             return
 
-        _, _, redirect_uri = get_google_config()
+        _, _, redirect_uri = get_google_config(
+            f"{self.get_public_base_url()}/api/auth/google/callback"
+        )
         try:
             token_data = exchange_google_code(code, redirect_uri)
             access_token = token_data.get("access_token")
@@ -406,6 +423,9 @@ class StudyLockHandler(BaseHTTPRequestHandler):
                 ("Set-Cookie", self.build_session_cookie(session_token)),
             ],
         )
+
+    def do_HEAD(self) -> None:
+        self.do_GET()
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -504,7 +524,8 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(content)
+            if self.command != "HEAD":
+                self.wfile.write(content)
             return
 
         self.send_error_json(404, "Endpoint not found")
