@@ -129,6 +129,9 @@
     dailyGoalMinutes: 120,
     dailyStudiedMinutes: 0,
     tabSwitches: 0,
+    historyLocked: false,
+    wasFullscreenLocked: false,
+    lastGuardTriggerMs: 0,
     notePreviewMode: false,
     notes: [],
     activeNoteId: null,
@@ -197,7 +200,10 @@
   function showAuthGate() {
     clearTimerInterval();
     stopAmbientSound();
+    clearActiveLockState();
     state.user = null;
+    state.historyLocked = false;
+    state.wasFullscreenLocked = false;
     state.sessionMode = 'study';
     state.status = 'idle';
     state.endTimestampMs = null;
@@ -224,6 +230,7 @@
     showAuthError('');
     loadUserLabState();
     render();
+    restoreActiveLockState();
     await loadNotesFromServer();
   }
 
@@ -444,6 +451,9 @@
     state.remainingSeconds = 0;
     state.endTimestampMs = null;
     state.warningsUsed = 0;
+    state.historyLocked = false;
+    state.wasFullscreenLocked = false;
+    clearActiveLockState();
 
     closeWarningModal();
     playTone('complete');
@@ -543,6 +553,10 @@
     state.endTimestampMs = Date.now() + state.remainingSeconds * 1000;
     clearTimerInterval();
     state.tickIntervalId = setInterval(tick, 250);
+    if (isStudyHoursLocked()) {
+      armExitGuards(true);
+      persistActiveLockState();
+    }
     render();
   }
 
@@ -552,6 +566,7 @@
     clearTimerInterval();
     state.status = 'paused';
     state.endTimestampMs = null;
+    persistActiveLockState();
     render();
   }
 
@@ -562,7 +577,102 @@
     state.endTimestampMs = null;
     state.remainingSeconds = state.totalSeconds;
     state.warningsUsed = 0;
+    state.historyLocked = false;
+    state.wasFullscreenLocked = false;
+    clearActiveLockState();
     render();
+  }
+
+  function clearActiveLockState() {
+    if (!state.user) return;
+    try {
+      localStorage.removeItem(userStorageKey('active_lock'));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function persistActiveLockState() {
+    if (!state.user) return;
+    if (!isStudyHoursLocked()) {
+      clearActiveLockState();
+      return;
+    }
+    try {
+      localStorage.setItem(
+        userStorageKey('active_lock'),
+        JSON.stringify({
+          status: state.status,
+          totalSeconds: state.totalSeconds,
+          remainingSeconds: state.remainingSeconds,
+          endTimestampMs: state.endTimestampMs,
+          warningsUsed: state.warningsUsed,
+          taskText: elements.taskInput.value,
+        })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function armExitGuards(requestFullscreen = false) {
+    if (!isStudyHoursLocked()) return;
+    if (!state.historyLocked) {
+      try {
+        window.history.pushState({ studylockGuard: true }, '', window.location.href);
+        state.historyLocked = true;
+      } catch {
+        // Ignore history restrictions
+      }
+    }
+    if (requestFullscreen && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.()
+        .then(() => {
+          state.wasFullscreenLocked = true;
+        })
+        .catch(() => { });
+    }
+  }
+
+  function restoreActiveLockState() {
+    if (!state.user) return;
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(userStorageKey('active_lock')) || 'null');
+    } catch {
+      saved = null;
+    }
+    if (!saved || (saved.status !== 'running' && saved.status !== 'paused')) return;
+
+    let remaining = Math.max(0, Number(saved.remainingSeconds) || 0);
+    let endTs = saved.endTimestampMs ? Number(saved.endTimestampMs) : null;
+    if (saved.status === 'running' && endTs) {
+      remaining = Math.ceil((endTs - Date.now()) / 1000);
+      if (remaining <= 0) {
+        clearActiveLockState();
+        return;
+      }
+    }
+
+    state.sessionMode = 'study';
+    elements.strictModeToggle.checked = true;
+    state.totalSeconds = Math.max(1, Number(saved.totalSeconds) || remaining || 1500);
+    state.savedStudySeconds = state.totalSeconds;
+    state.remainingSeconds = Math.max(1, remaining);
+    state.status = saved.status;
+    state.endTimestampMs = saved.status === 'running' ? endTs : null;
+    state.warningsUsed = Math.max(0, Math.min(MAX_WARNINGS, Number(saved.warningsUsed) || 0));
+    if (typeof saved.taskText === 'string' && saved.taskText) {
+      elements.taskInput.value = saved.taskText;
+    }
+
+    clearTimerInterval();
+    if (state.status === 'running') {
+      state.tickIntervalId = setInterval(tick, 250);
+    }
+    armExitGuards(false);
+    render();
+    attemptRestrictedExit('reload');
   }
 
   function triggerShake() {
@@ -571,24 +681,36 @@
     elements.warningModalCard.classList.add('shake');
   }
 
-  function showStrictWarning(warningNumber) {
+  const WARNING_CONTEXT_LABELS = {
+    tab: 'Leaving the StudyLock tab is restricted during Study Hours.',
+    back: 'Navigating away with browser Back is blocked during Study Hours.',
+    fullscreen: 'Exiting Study Fullscreen is restricted during Study Hours.',
+    reload: 'Reloading the page does not clear Study Hours.',
+    shortcut: 'Navigation and refresh shortcuts are restricted during Study Hours.',
+    button: 'Closing or signing out is restricted during Study Hours.',
+  };
+
+  function showStrictWarning(warningNumber, source = 'button') {
+    const context = WARNING_CONTEXT_LABELS[source] || WARNING_CONTEXT_LABELS.button;
     elements.warningTitle.textContent = STRICT_WARNING_MESSAGE;
 
     if (warningNumber === 1) {
       elements.warningBadge.textContent = 'STRICT WARNING 1 OF 3';
       elements.warningMessage.textContent =
-        'Closing the app is restricted during Study Hours. 2 warnings remaining before exit is unlocked.';
+        `${context} 2 warnings remaining before exit is unlocked.`;
     } else if (warningNumber === 2) {
       elements.warningBadge.textContent = 'STRICT WARNING 2 OF 3';
       elements.warningMessage.textContent =
-        'Closing the app is still blocked! 1 warning remaining before exit is unlocked.';
+        `${context} 1 warning remaining before exit is unlocked.`;
     } else {
       elements.warningBadge.textContent = 'STRICT WARNING 3 OF 3 — FINAL';
       elements.warningMessage.textContent =
-        'Final warning! One more close attempt will end your Study Hours session and allow exit.';
+        `Final warning! ${context} One more leave attempt will end your Study Hours session and allow exit.`;
     }
 
     renderWarnings();
+    persistActiveLockState();
+    document.title = `⚠️ ${STRICT_WARNING_MESSAGE}`;
     elements.warningModal.classList.remove('hidden');
     triggerShake();
     playTone('warning');
@@ -597,6 +719,14 @@
 
   function closeWarningModal() {
     elements.warningModal.classList.add('hidden');
+    render();
+    if (isStudyHoursLocked() && !document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.()
+        .then(() => {
+          state.wasFullscreenLocked = true;
+        })
+        .catch(() => { });
+    }
   }
 
   let onInfoModalClose = null;
@@ -625,6 +755,9 @@
     state.endTimestampMs = null;
     state.remainingSeconds = state.totalSeconds;
     state.warningsUsed = 0;
+    state.historyLocked = false;
+    state.wasFullscreenLocked = false;
+    clearActiveLockState();
     closeWarningModal();
 
     if (document.fullscreenElement && document.exitFullscreen) {
@@ -641,13 +774,21 @@
     );
   }
 
-  function attemptCloseApp() {
+  function attemptRestrictedExit(source = 'button') {
+    const now = Date.now();
+    if (now - state.lastGuardTriggerMs < 300) return;
+    state.lastGuardTriggerMs = now;
+    attemptCloseApp(source);
+  }
+
+  function attemptCloseApp(source = 'button') {
     if (!isStudyHoursLocked()) {
       clearTimerInterval();
       state.status = 'idle';
       state.endTimestampMs = null;
       state.remainingSeconds = state.totalSeconds;
       state.warningsUsed = 0;
+      clearActiveLockState();
       render();
       window.close();
       openInfoModal(
@@ -660,7 +801,7 @@
 
     if (state.warningsUsed < MAX_WARNINGS) {
       state.warningsUsed += 1;
-      showStrictWarning(state.warningsUsed);
+      showStrictWarning(state.warningsUsed, source);
       return;
     }
 
@@ -749,7 +890,7 @@
 
   elements.logoutBtn.addEventListener('click', async () => {
     if (isStudyHoursLocked()) {
-      attemptCloseApp();
+      attemptRestrictedExit('button');
       return;
     }
     try {
@@ -792,19 +933,40 @@
     setDuration(total, null);
   });
 
-  elements.closeAppBtn.addEventListener('click', attemptCloseApp);
+  elements.closeAppBtn.addEventListener('click', () => attemptRestrictedExit('button'));
   elements.returnToStudyBtn.addEventListener('click', closeWarningModal);
   elements.infoCloseBtn.addEventListener('click', closeInfoModal);
   elements.fullscreenBtn.addEventListener('click', toggleFullscreen);
 
   document.addEventListener('fullscreenchange', () => {
-    elements.fullscreenBtn.textContent = document.fullscreenElement
-      ? 'Exit Fullscreen'
-      : 'Fullscreen';
+    const isFs = Boolean(document.fullscreenElement);
+    elements.fullscreenBtn.textContent = isFs ? 'Exit Fullscreen' : 'Fullscreen';
+    if (isFs && isStudyHoursLocked()) {
+      state.wasFullscreenLocked = true;
+      return;
+    }
+    if (!isFs && state.wasFullscreenLocked) {
+      state.wasFullscreenLocked = false;
+      if (isStudyHoursLocked()) {
+        attemptRestrictedExit('fullscreen');
+      }
+    }
   });
 
   document.addEventListener('keydown', (event) => {
     if (!state.user) return;
+    const keyLower = (event.key || '').toLowerCase();
+    const isReloadOrCloseShortcut =
+      event.key === 'F5' ||
+      ((event.ctrlKey || event.metaKey) && (keyLower === 'r' || keyLower === 'w')) ||
+      (event.altKey && event.key === 'ArrowLeft');
+
+    if (isStudyHoursLocked() && isReloadOrCloseShortcut) {
+      event.preventDefault();
+      attemptRestrictedExit('shortcut');
+      return;
+    }
+
     if (event.key === 'Escape') {
       if (!elements.warningModal.classList.contains('hidden')) {
         closeWarningModal();
@@ -816,13 +978,28 @@
       }
       if (isStudyHoursLocked()) {
         event.preventDefault();
-        attemptCloseApp();
+        attemptRestrictedExit('shortcut');
       }
     }
   });
 
+  window.addEventListener('popstate', () => {
+    if (!isStudyHoursLocked()) {
+      state.historyLocked = false;
+      return;
+    }
+    try {
+      window.history.pushState({ studylockGuard: true }, '', window.location.href);
+      state.historyLocked = true;
+    } catch {
+      // Ignore history restrictions
+    }
+    attemptRestrictedExit('back');
+  });
+
   window.addEventListener('beforeunload', (event) => {
     if (isStudyHoursLocked()) {
+      persistActiveLockState();
       event.preventDefault();
       event.returnValue = '';
     }
@@ -1496,15 +1673,22 @@
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden && state.status === 'running' && state.sessionMode === 'study') {
+    if (document.hidden && isStudyHoursLocked()) {
       state.tabSwitches += 1;
       renderTelemetry();
+      attemptRestrictedExit('tab');
     }
   });
 
   const navLinks = Array.from(document.querySelectorAll('.nav-link'));
   navLinks.forEach((link) => {
-    link.addEventListener('click', () => {
+    link.addEventListener('click', (event) => {
+      const href = link.getAttribute('href') || '';
+      if (href.startsWith('#')) {
+        event.preventDefault();
+        const target = document.getElementById(href.slice(1));
+        target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
       navLinks.forEach((item) => item.classList.remove('active'));
       link.classList.add('active');
     });
