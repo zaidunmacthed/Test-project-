@@ -1,6 +1,6 @@
 [[redirects]]
   from = "/api/*"
-  to = "https://studylock-api.onrender.com/api/:splat"
+  to = "https://studylock-api-production-03a11a63.up.railway.app/api/:splat"
   status = 200
   force = true
 
