@@ -97,10 +97,10 @@ def get_store() -> StudyLockStore:
 
 
 def get_google_config(redirect_uri_fallback: str | None = None) -> tuple[str, str, str]:
-    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
-    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "").strip().strip('"').strip("'")
+    client_secret = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip().strip('"').strip("'")
     fallback = redirect_uri_fallback or f"http://localhost:{PORT}/api/auth/google/callback"
-    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI", "").strip() or fallback
+    redirect_uri = os.environ.get("GOOGLE_REDIRECT_URI", "").strip().strip('"').strip("'") or fallback
     return client_id, client_secret, redirect_uri
 
 

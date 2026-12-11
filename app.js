@@ -110,6 +110,7 @@
   const state = {
     authMode: 'login', // 'login' | 'register'
     googleEnabled: false,
+    providersError: null,
     user: null,
     sessionMode: 'study', // 'study' | 'break'
     savedStudySeconds: 25 * 60,
@@ -677,9 +678,13 @@
   // --- Auth Listeners ---
   elements.googleLoginBtn.addEventListener('click', () => {
     showAuthHint('');
+    if (state.providersError) {
+      showAuthError(state.providersError);
+      return;
+    }
     if (!state.googleEnabled) {
       showAuthError(
-        'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env and restart server.py.'
+        'Google OAuth is not configured on this server. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in your hosting Environment Variables (or .env locally) and restart/redeploy.'
       );
       return;
     }
@@ -1525,11 +1530,14 @@
       window.history.replaceState({}, document.title, window.location.pathname);
     }
 
+    state.providersError = null;
     try {
       const providers = await apiRequest('/api/auth/providers');
       state.googleEnabled = Boolean(providers.googleEnabled);
-    } catch {
+    } catch (err) {
       state.googleEnabled = false;
+      const statusLabel = err && err.status ? ` (${err.status})` : '';
+      state.providersError = `Backend API unreachable${statusLabel}: /api/auth/providers failed. Deploy StudyLock as a Python Web Service running server.py, not as a Static Site.`;
     }
 
     try {
@@ -1539,6 +1547,8 @@
       showAuthGate();
       if (oauthError) {
         showAuthError(oauthError);
+      } else if (state.providersError) {
+        showAuthError(state.providersError);
       }
     }
   }
