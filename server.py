@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""StudyLock local server with username/password + Google OAuth 2.0 authentication and SQLite persistence."""
+"""StudyLock server with Google OAuth 2.0 + Gmail/username auth, authorization, and MongoDB storage."""
 
 import base64
 import hashlib
@@ -9,10 +9,9 @@ import mimetypes
 import os
 import re
 import secrets
-import sqlite3
+import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +19,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
+
+# Allow running directly with `python3 server.py` while picking up `.venv` packages (pymongo, dnspython)
+_venv_site = next((BASE_DIR / ".venv" / "lib").glob("python*/site-packages"), None)
+if _venv_site and str(_venv_site) not in sys.path:
+    sys.path.insert(0, str(_venv_site))
+
+from db import DuplicateEmailError, DuplicateUsernameError, StudyLockStore, create_store  # noqa: E402
 
 
 def load_dotenv_if_present() -> None:
@@ -54,6 +60,7 @@ GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -67,6 +74,26 @@ ALLOWED_ASSET_MIME = {
     ".webp": "image/webp",
     ".svg": "image/svg+xml",
 }
+
+_STORE: StudyLockStore | None = None
+
+
+def init_db(custom_store: StudyLockStore | None = None) -> StudyLockStore:
+    global _STORE
+    if custom_store is not None:
+        custom_store.init()
+        _STORE = custom_store
+        return _STORE
+    sqlite_path = Path(os.environ.get("STUDYLOCK_DB_PATH", str(DB_PATH)))
+    _STORE = create_store(sqlite_path)
+    return _STORE
+
+
+def get_store() -> StudyLockStore:
+    global _STORE
+    if _STORE is None:
+        return init_db()
+    return _STORE
 
 
 def get_google_config() -> tuple[str, str, str]:
@@ -88,70 +115,6 @@ def is_google_configured() -> bool:
     )
 
 
-def get_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
-
-def init_db() -> None:
-    with get_db() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                username TEXT NOT NULL UNIQUE,
-                email TEXT,
-                google_sub TEXT,
-                password_hash TEXT NOT NULL DEFAULT '',
-                sessions_completed INTEGER NOT NULL DEFAULT 0,
-                total_focus_seconds INTEGER NOT NULL DEFAULT 0,
-                created_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS sessions (
-                token TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                expires_at INTEGER NOT NULL,
-                created_at INTEGER NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-
-            CREATE TABLE IF NOT EXISTS oauth_states (
-                state TEXT PRIMARY KEY,
-                expires_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS notes (
-                id TEXT PRIMARY KEY,
-                user_id INTEGER NOT NULL,
-                name TEXT NOT NULL,
-                mime_type TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                text_content TEXT NOT NULL DEFAULT '',
-                blob_data BLOB,
-                updated_at INTEGER NOT NULL,
-                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-            );
-            """
-        )
-
-        # Migrate existing users table if created before Google auth columns were added
-        existing_cols = {
-            row["name"] for row in conn.execute("PRAGMA table_info(users)").fetchall()
-        }
-        if "email" not in existing_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
-        if "google_sub" not in existing_cols:
-            conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT")
-
-        conn.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL"
-        )
-
-
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
@@ -171,34 +134,9 @@ def verify_password(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(candidate, expected)
 
 
-def create_session(conn: sqlite3.Connection, user_id: int) -> str:
-    now = int(time.time())
-    token = secrets.token_urlsafe(32)
-    conn.execute(
-        "INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-        (token, user_id, now + SESSION_TTL_SECONDS, now),
-    )
-    return token
-
-
 def sanitize_note_filename(name: str) -> str:
     cleaned = Path(name or "Untitled Note").name.strip()
     return cleaned[:120] if cleaned else "Untitled Note"
-
-
-def build_unique_username(conn: sqlite3.Connection, preferred: str) -> str:
-    base = re.sub(r"[^a-zA-Z0-9_.-]+", "_", (preferred or "").strip()).strip("_.-")
-    if len(base) < 3:
-        base = "student"
-    base = base[:26]
-    candidate = base
-    suffix = 2
-    while conn.execute(
-        "SELECT 1 FROM users WHERE lower(username) = ?", (candidate.lower(),)
-    ).fetchone():
-        candidate = f"{base}_{suffix}"
-        suffix += 1
-    return candidate
 
 
 def exchange_google_code(code: str, redirect_uri: str) -> dict:
@@ -233,7 +171,7 @@ def fetch_google_userinfo(access_token: str) -> dict:
 
 
 class StudyLockHandler(BaseHTTPRequestHandler):
-    server_version = "StudyLockHTTP/1.1"
+    server_version = "StudyLockHTTP/2.3"
 
     def send_json(self, status: int, payload: dict, extra_headers: list[tuple[str, str]] | None = None) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -300,26 +238,21 @@ class StudyLockHandler(BaseHTTPRequestHandler):
         morsel = jar.get(name)
         return morsel.value if morsel else None
 
-    def get_authenticated_user(self, conn: sqlite3.Connection) -> sqlite3.Row | None:
+    def get_authenticated_user(self) -> dict | None:
         token = self.get_cookie_value(SESSION_COOKIE_NAME)
         if not token:
             return None
-        now = int(time.time())
-        row = conn.execute(
-            """
-            SELECT u.id, u.username, u.email, u.sessions_completed, u.total_focus_seconds, s.expires_at
-            FROM sessions s
-            JOIN users u ON u.id = s.user_id
-            WHERE s.token = ?
-            """,
-            (token,),
-        ).fetchone()
-        if not row:
+        return get_store().get_user_by_session(token)
+
+    def require_authorized_user(self) -> dict | None:
+        user = self.get_authenticated_user()
+        if not user:
+            self.send_error_json(401, "Authentication required")
             return None
-        if row["expires_at"] < now:
-            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+        if user.get("role") not in ("user", "admin"):
+            self.send_error_json(403, "Account is not authorized")
             return None
-        return row
+        return user
 
     def build_cookie(self, name: str, value: str, max_age: int) -> str:
         return f"{name}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}"
@@ -367,20 +300,13 @@ class StudyLockHandler(BaseHTTPRequestHandler):
     def handle_google_login(self) -> None:
         if not is_google_configured():
             self.redirect_with_auth_error(
-                "Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env."
+                "Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env and restart server.py."
             )
             return
 
         client_id, _, redirect_uri = get_google_config()
         state = secrets.token_urlsafe(24)
-        now = int(time.time())
-
-        with get_db() as conn:
-            conn.execute("DELETE FROM oauth_states WHERE expires_at < ?", (now,))
-            conn.execute(
-                "INSERT INTO oauth_states (state, expires_at) VALUES (?, ?)",
-                (state, now + OAUTH_STATE_TTL_SECONDS),
-            )
+        get_store().save_oauth_state(state, OAUTH_STATE_TTL_SECONDS)
 
         auth_params = urlencode(
             {
@@ -406,7 +332,7 @@ class StudyLockHandler(BaseHTTPRequestHandler):
         )
         if not is_google_configured():
             self.redirect_with_auth_error(
-                "Google Sign-In is not configured on the server.",
+                "Google OAuth is not configured on the server.",
                 extra_headers=[clear_state_cookie],
             )
             return
@@ -430,18 +356,13 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             )
             return
 
-        now = int(time.time())
-        with get_db() as conn:
-            row = conn.execute(
-                "SELECT expires_at FROM oauth_states WHERE state = ?", (state,)
-            ).fetchone()
-            conn.execute("DELETE FROM oauth_states WHERE state = ?", (state,))
-            if not row or row["expires_at"] < now:
-                self.redirect_with_auth_error(
-                    "Google sign-in session expired. Please try again.",
-                    extra_headers=[clear_state_cookie],
-                )
-                return
+        store = get_store()
+        if not store.consume_oauth_state(state):
+            self.redirect_with_auth_error(
+                "Google sign-in session expired. Please try again.",
+                extra_headers=[clear_state_cookie],
+            )
+            return
 
         _, _, redirect_uri = get_google_config()
         try:
@@ -469,37 +390,15 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             )
             return
 
-        with get_db() as conn:
-            user_row = conn.execute(
-                "SELECT id FROM users WHERE google_sub = ?", (google_sub,)
-            ).fetchone()
+        user = store.get_or_link_google_user(google_sub, email, name)
+        if user.get("role") not in ("user", "admin"):
+            self.redirect_with_auth_error(
+                "Account is not authorized.",
+                extra_headers=[clear_state_cookie],
+            )
+            return
 
-            if not user_row:
-                user_row = conn.execute(
-                    "SELECT id FROM users WHERE lower(email) = ?", (email.lower(),)
-                ).fetchone()
-                if user_row:
-                    conn.execute(
-                        "UPDATE users SET google_sub = ?, email = ? WHERE id = ?",
-                        (google_sub, email, user_row["id"]),
-                    )
-
-            if user_row:
-                user_id = user_row["id"]
-            else:
-                preferred = name or email.split("@", 1)[0]
-                username = build_unique_username(conn, preferred)
-                cur = conn.execute(
-                    """
-                    INSERT INTO users (username, email, google_sub, password_hash, created_at)
-                    VALUES (?, ?, ?, '', ?)
-                    """,
-                    (username, email, google_sub, now),
-                )
-                user_id = cur.lastrowid
-
-            session_token = create_session(conn, user_id)
-
+        session_token = store.create_session(user["id"], SESSION_TTL_SECONDS)
         self.send_redirect(
             "/",
             extra_headers=[
@@ -512,8 +411,28 @@ class StudyLockHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/health":
+            store = get_store()
+            self.send_json(
+                200,
+                {
+                    "status": "ok",
+                    "database": store.backend_name,
+                    "databaseName": store.db_name,
+                },
+            )
+            return
+
         if path == "/api/auth/providers":
-            self.send_json(200, {"googleEnabled": is_google_configured()})
+            store = get_store()
+            self.send_json(
+                200,
+                {
+                    "googleEnabled": is_google_configured(),
+                    "database": store.backend_name,
+                    "databaseName": store.db_name,
+                },
+            )
             return
 
         if path == "/api/auth/google/login":
@@ -528,104 +447,88 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             self.serve_static(path)
             return
 
-        with get_db() as conn:
-            user = self.get_authenticated_user(conn)
+        user = self.require_authorized_user()
+        if not user:
+            return
 
-            if path == "/api/auth/me":
-                if not user:
-                    self.send_error_json(401, "Authentication required")
-                    return
-                self.send_json(
-                    200,
-                    {
-                        "user": {
-                            "id": user["id"],
-                            "username": user["username"],
-                            "email": user["email"],
-                        },
-                        "stats": {
-                            "sessionsCompleted": user["sessions_completed"],
-                            "totalFocusSeconds": user["total_focus_seconds"],
-                        },
+        store = get_store()
+
+        if path == "/api/auth/me":
+            self.send_json(
+                200,
+                {
+                    "user": {
+                        "id": user["id"],
+                        "username": user["username"],
+                        "email": user.get("email"),
+                        "role": user.get("role", "user"),
                     },
-                )
-                return
-
-            if not user:
-                self.send_error_json(401, "Authentication required")
-                return
-
-            if path == "/api/stats":
-                self.send_json(
-                    200,
-                    {
-                        "sessionsCompleted": user["sessions_completed"],
-                        "totalFocusSeconds": user["total_focus_seconds"],
+                    "stats": {
+                        "sessionsCompleted": user["sessionsCompleted"],
+                        "totalFocusSeconds": user["totalFocusSeconds"],
                     },
-                )
-                return
+                    "database": store.backend_name,
+                    "databaseName": store.db_name,
+                },
+            )
+            return
 
-            if path == "/api/notes":
-                rows = conn.execute(
-                    """
-                    SELECT id, name, mime_type, kind, size, text_content, updated_at
-                    FROM notes
-                    WHERE user_id = ?
-                    ORDER BY updated_at DESC
-                    """,
-                    (user["id"],),
-                ).fetchall()
-                notes_list = [
-                    {
-                        "id": r["id"],
-                        "name": r["name"],
-                        "mimeType": r["mime_type"],
-                        "kind": r["kind"],
-                        "size": r["size"],
-                        "textContent": r["text_content"] if r["kind"] == "text" else "",
-                        "updatedAt": r["updated_at"],
-                    }
-                    for r in rows
-                ]
-                self.send_json(200, {"notes": notes_list})
-                return
+        if path == "/api/stats":
+            self.send_json(
+                200,
+                {
+                    "sessionsCompleted": user["sessionsCompleted"],
+                    "totalFocusSeconds": user["totalFocusSeconds"],
+                },
+            )
+            return
 
-            if path.startswith("/api/notes/") and path.endswith("/content"):
-                note_id = unquote(path[len("/api/notes/"):-len("/content")])
-                row = conn.execute(
-                    "SELECT name, mime_type, kind, text_content, blob_data FROM notes WHERE id = ? AND user_id = ?",
-                    (note_id, user["id"]),
-                ).fetchone()
-                if not row:
-                    self.send_error_json(404, "Note not found")
-                    return
-                if row["kind"] == "text":
-                    content = (row["text_content"] or "").encode("utf-8")
-                else:
-                    content = row["blob_data"] or b""
-                mime = row["mime_type"] or mimetypes.guess_type(row["name"])[0] or "application/octet-stream"
-                self.send_response(200)
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Length", str(len(content)))
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(content)
+        if path == "/api/notes":
+            self.send_json(200, {"notes": store.list_notes(user["id"])})
+            return
+
+        if path.startswith("/api/notes/") and path.endswith("/content"):
+            note_id = unquote(path[len("/api/notes/"):-len("/content")])
+            note = store.get_note_content(user["id"], note_id)
+            if not note:
+                self.send_error_json(404, "Note not found")
                 return
+            if note["kind"] == "text":
+                content = (note["textContent"] or "").encode("utf-8")
+            else:
+                content = note["blobData"] or b""
+            mime = note["mimeType"] or mimetypes.guess_type(note["name"])[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+            return
 
         self.send_error_json(404, "Endpoint not found")
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         path = parsed.path
+        store = get_store()
 
         if path == "/api/auth/register":
             data = self.read_json_body()
             if data is None:
                 return
+            email = str(data.get("email", "")).strip()
             username = str(data.get("username", "")).strip()
             password = str(data.get("password", ""))
-            if not USERNAME_RE.match(username):
+
+            if not email and not username:
+                self.send_error_json(400, "Please enter your Gmail/email address.")
+                return
+            if email and not EMAIL_RE.match(email):
+                self.send_error_json(400, "Please enter a valid Gmail or email address.")
+                return
+            if username and not USERNAME_RE.match(username):
                 self.send_error_json(
                     400,
                     "Username must be 3–32 characters (letters, numbers, _, ., -).",
@@ -635,27 +538,30 @@ class StudyLockHandler(BaseHTTPRequestHandler):
                 self.send_error_json(400, "Password must be at least 6 characters.")
                 return
 
-            normalized = username.lower()
-            now = int(time.time())
             pw_hash = hash_password(password)
-            with get_db() as conn:
-                existing = conn.execute(
-                    "SELECT id FROM users WHERE lower(username) = ?", (normalized,)
-                ).fetchone()
-                if existing:
-                    self.send_error_json(409, "Username is already taken.")
-                    return
-                cur = conn.execute(
-                    "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                    (username, pw_hash, now),
+            try:
+                user = store.create_user(
+                    username=username or None,
+                    password_hash=pw_hash,
+                    email=email or None,
                 )
-                user_id = cur.lastrowid
-                token = create_session(conn, user_id)
+            except DuplicateEmailError:
+                self.send_error_json(409, "An account with this Gmail/email already exists.")
+                return
+            except DuplicateUsernameError:
+                self.send_error_json(409, "Username is already taken.")
+                return
 
+            token = store.create_session(user["id"], SESSION_TTL_SECONDS)
             self.send_json(
                 201,
                 {
-                    "user": {"id": user_id, "username": username},
+                    "user": {
+                        "id": user["id"],
+                        "username": user["username"],
+                        "email": user.get("email"),
+                        "role": user.get("role", "user"),
+                    },
                     "stats": {"sessionsCompleted": 0, "totalFocusSeconds": 0},
                 },
                 extra_headers=[("Set-Cookie", self.build_session_cookie(token))],
@@ -666,33 +572,35 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             data = self.read_json_body()
             if data is None:
                 return
-            username = str(data.get("username", "")).strip()
+            identifier = str(
+                data.get("identifier") or data.get("email") or data.get("username") or ""
+            ).strip()
             password = str(data.get("password", ""))
-            if not username or not password:
-                self.send_error_json(400, "Username and password are required.")
+            if not identifier or not password:
+                self.send_error_json(400, "Gmail/username and password are required.")
                 return
 
-            with get_db() as conn:
-                row = conn.execute(
-                    """
-                    SELECT id, username, email, password_hash, sessions_completed, total_focus_seconds
-                    FROM users
-                    WHERE lower(username) = ?
-                    """,
-                    (username.lower(),),
-                ).fetchone()
-                if not row or not verify_password(password, row["password_hash"]):
-                    self.send_error_json(401, "Invalid username or password.")
-                    return
-                token = create_session(conn, row["id"])
+            user = store.get_user_by_identifier(identifier)
+            if not user or not verify_password(password, user["password_hash"]):
+                self.send_error_json(401, "Invalid Gmail/username or password.")
+                return
+            if user.get("role") not in ("user", "admin"):
+                self.send_error_json(403, "Account is not authorized.")
+                return
+            token = store.create_session(user["id"], SESSION_TTL_SECONDS)
 
             self.send_json(
                 200,
                 {
-                    "user": {"id": row["id"], "username": row["username"], "email": row["email"]},
+                    "user": {
+                        "id": user["id"],
+                        "username": user["username"],
+                        "email": user.get("email"),
+                        "role": user.get("role", "user"),
+                    },
                     "stats": {
-                        "sessionsCompleted": row["sessions_completed"],
-                        "totalFocusSeconds": row["total_focus_seconds"],
+                        "sessionsCompleted": user["sessionsCompleted"],
+                        "totalFocusSeconds": user["totalFocusSeconds"],
                     },
                 },
                 extra_headers=[("Set-Cookie", self.build_session_cookie(token))],
@@ -702,8 +610,7 @@ class StudyLockHandler(BaseHTTPRequestHandler):
         if path == "/api/auth/logout":
             token = self.get_cookie_value(SESSION_COOKIE_NAME)
             if token:
-                with get_db() as conn:
-                    conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
+                store.delete_session(token)
             self.send_json(
                 200,
                 {"ok": True},
@@ -711,95 +618,66 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             )
             return
 
-        with get_db() as conn:
-            user = self.get_authenticated_user(conn)
-            if not user:
-                self.send_error_json(401, "Authentication required")
+        user = self.require_authorized_user()
+        if not user:
+            return
+
+        if path == "/api/stats/complete":
+            data = self.read_json_body()
+            if data is None:
+                return
+            try:
+                duration = int(data.get("durationSeconds", 0))
+            except (TypeError, ValueError):
+                self.send_error_json(400, "Invalid durationSeconds")
+                return
+            if duration < 1 or duration > 12 * 3600:
+                self.send_error_json(400, "durationSeconds out of range")
                 return
 
-            if path == "/api/stats/complete":
-                data = self.read_json_body()
-                if data is None:
-                    return
+            updated_stats = store.increment_stats(user["id"], duration)
+            self.send_json(200, updated_stats)
+            return
+
+        if path == "/api/notes":
+            data = self.read_json_body()
+            if data is None:
+                return
+            note_id = secrets.token_urlsafe(12)
+            name = sanitize_note_filename(str(data.get("name", "Untitled Note")))
+            mime_type = str(data.get("mimeType", "text/plain"))[:120]
+            kind = str(data.get("kind", "text"))
+            if kind not in ("text", "pdf", "image", "other"):
+                kind = "other"
+
+            now_ms = int(time.time() * 1000)
+            text_content = ""
+            blob_data = None
+            if kind == "text":
+                text_content = str(data.get("textContent", ""))
+                size = len(text_content.encode("utf-8"))
+            else:
+                b64 = str(data.get("contentBase64", ""))
                 try:
-                    duration = int(data.get("durationSeconds", 0))
-                except (TypeError, ValueError):
-                    self.send_error_json(400, "Invalid durationSeconds")
+                    blob_data = base64.b64decode(b64, validate=True) if b64 else b""
+                except ValueError:
+                    self.send_error_json(400, "Invalid base64 file content")
                     return
-                if duration < 1 or duration > 12 * 3600:
-                    self.send_error_json(400, "durationSeconds out of range")
-                    return
+                size = len(blob_data)
 
-                conn.execute(
-                    """
-                    UPDATE users
-                    SET sessions_completed = sessions_completed + 1,
-                        total_focus_seconds = total_focus_seconds + ?
-                    WHERE id = ?
-                    """,
-                    (duration, user["id"]),
-                )
-                updated = conn.execute(
-                    "SELECT sessions_completed, total_focus_seconds FROM users WHERE id = ?",
-                    (user["id"],),
-                ).fetchone()
-                self.send_json(
-                    200,
-                    {
-                        "sessionsCompleted": updated["sessions_completed"],
-                        "totalFocusSeconds": updated["total_focus_seconds"],
-                    },
-                )
-                return
-
-            if path == "/api/notes":
-                data = self.read_json_body()
-                if data is None:
-                    return
-                note_id = secrets.token_urlsafe(12)
-                name = sanitize_note_filename(str(data.get("name", "Untitled Note")))
-                mime_type = str(data.get("mimeType", "text/plain"))[:120]
-                kind = str(data.get("kind", "text"))
-                if kind not in ("text", "pdf", "image", "other"):
-                    kind = "other"
-
-                now_ms = int(time.time() * 1000)
-                text_content = ""
-                blob_data = None
-                if kind == "text":
-                    text_content = str(data.get("textContent", ""))
-                    size = len(text_content.encode("utf-8"))
-                else:
-                    b64 = str(data.get("contentBase64", ""))
-                    try:
-                        blob_data = base64.b64decode(b64, validate=True) if b64 else b""
-                    except ValueError:
-                        self.send_error_json(400, "Invalid base64 file content")
-                        return
-                    size = len(blob_data)
-
-                conn.execute(
-                    """
-                    INSERT INTO notes (id, user_id, name, mime_type, kind, size, text_content, blob_data, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (note_id, user["id"], name, mime_type, kind, size, text_content, blob_data, now_ms),
-                )
-                self.send_json(
-                    201,
-                    {
-                        "note": {
-                            "id": note_id,
-                            "name": name,
-                            "mimeType": mime_type,
-                            "kind": kind,
-                            "size": size,
-                            "textContent": text_content,
-                            "updatedAt": now_ms,
-                        }
-                    },
-                )
-                return
+            note = store.create_note(
+                user_id=user["id"],
+                note_id=note_id,
+                name=name,
+                mime_type=mime_type,
+                kind=kind,
+                size=size,
+                text_content=text_content,
+                blob_data=blob_data,
+                updated_at=now_ms,
+            )
+            self.send_json(201, {"note": note})
+            return
 
         self.send_error_json(404, "Endpoint not found")
 
@@ -812,33 +690,27 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             return
 
         note_id = unquote(path[len("/api/notes/"):])
-        with get_db() as conn:
-            user = self.get_authenticated_user(conn)
-            if not user:
-                self.send_error_json(401, "Authentication required")
-                return
-            data = self.read_json_body()
-            if data is None:
-                return
-            row = conn.execute(
-                "SELECT id, kind FROM notes WHERE id = ? AND user_id = ?",
-                (note_id, user["id"]),
-            ).fetchone()
-            if not row:
-                self.send_error_json(404, "Note not found")
-                return
-            if row["kind"] != "text":
-                self.send_error_json(400, "Only text notes can be edited inline")
-                return
+        user = self.require_authorized_user()
+        if not user:
+            return
+        data = self.read_json_body()
+        if data is None:
+            return
 
-            text_content = str(data.get("textContent", ""))
-            size = len(text_content.encode("utf-8"))
-            now_ms = int(time.time() * 1000)
-            conn.execute(
-                "UPDATE notes SET text_content = ?, size = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                (text_content, size, now_ms, note_id, user["id"]),
-            )
-            self.send_json(200, {"ok": True, "size": size, "updatedAt": now_ms})
+        store = get_store()
+        existing = store.get_note_content(user["id"], note_id)
+        if not existing:
+            self.send_error_json(404, "Note not found")
+            return
+        if existing["kind"] != "text":
+            self.send_error_json(400, "Only text notes can be edited inline")
+            return
+
+        text_content = str(data.get("textContent", ""))
+        size = len(text_content.encode("utf-8"))
+        now_ms = int(time.time() * 1000)
+        store.update_text_note(user["id"], note_id, text_content, size, now_ms)
+        self.send_json(200, {"ok": True, "size": size, "updatedAt": now_ms})
 
     def do_DELETE(self) -> None:
         parsed = urlparse(self.path)
@@ -849,25 +721,22 @@ class StudyLockHandler(BaseHTTPRequestHandler):
             return
 
         note_id = unquote(path[len("/api/notes/"):])
-        with get_db() as conn:
-            user = self.get_authenticated_user(conn)
-            if not user:
-                self.send_error_json(401, "Authentication required")
-                return
-            cur = conn.execute(
-                "DELETE FROM notes WHERE id = ? AND user_id = ?",
-                (note_id, user["id"]),
-            )
-            if cur.rowcount == 0:
-                self.send_error_json(404, "Note not found")
-                return
-            self.send_json(200, {"ok": True})
+        user = self.require_authorized_user()
+        if not user:
+            return
+        if not get_store().delete_note(user["id"], note_id):
+            self.send_error_json(404, "Note not found")
+            return
+        self.send_json(200, {"ok": True})
 
 
 def run_server() -> None:
-    init_db()
+    store = init_db()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), StudyLockHandler)
-    print(f"StudyLock server running on http://0.0.0.0:{PORT}/", flush=True)
+    print(
+        f"StudyLock server running on http://0.0.0.0:{PORT}/ (db={store.backend_name}:{store.db_name})",
+        flush=True,
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -3,3 +3,4 @@ studylock.db-journal
 __pycache__/
 *.pyc
 .env
+.venv/

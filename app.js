@@ -13,8 +13,15 @@
     loginTabBtn: document.getElementById('loginTabBtn'),
     registerTabBtn: document.getElementById('registerTabBtn'),
     authForm: document.getElementById('authForm'),
+    identifierField: document.getElementById('identifierField'),
+    identifierLabel: document.getElementById('identifierLabel'),
+    emailField: document.getElementById('emailField'),
+    usernameField: document.getElementById('usernameField'),
+    authIdentifier: document.getElementById('authIdentifier'),
+    authEmail: document.getElementById('authEmail'),
     authUsername: document.getElementById('authUsername'),
     authPassword: document.getElementById('authPassword'),
+    authHint: document.getElementById('authHint'),
     authError: document.getElementById('authError'),
     authSubmitBtn: document.getElementById('authSubmitBtn'),
     appShell: document.getElementById('appShell'),
@@ -29,6 +36,8 @@
     timerSubtext: document.getElementById('timerSubtext'),
     startPauseBtn: document.getElementById('startPauseBtn'),
     resetBtn: document.getElementById('resetBtn'),
+    startBreakBtn: document.getElementById('startBreakBtn'),
+    sessionModeBadge: document.getElementById('sessionModeBadge'),
     warningCountText: document.getElementById('warningCountText'),
     pips: [
       document.getElementById('pip1'),
@@ -74,17 +83,36 @@
     activeNoteMeta: document.getElementById('activeNoteMeta'),
     downloadNoteBtn: document.getElementById('downloadNoteBtn'),
     deleteNoteBtn: document.getElementById('deleteNoteBtn'),
+    togglePreviewBtn: document.getElementById('togglePreviewBtn'),
     noteTextEditor: document.getElementById('noteTextEditor'),
+    noteMarkdownPreview: document.getElementById('noteMarkdownPreview'),
     notePdfFrame: document.getElementById('notePdfFrame'),
     noteImageWrap: document.getElementById('noteImageWrap'),
     noteImagePreview: document.getElementById('noteImagePreview'),
     noteUnsupportedWrap: document.getElementById('noteUnsupportedWrap'),
+    ambientStatus: document.getElementById('ambientStatus'),
+    ambientVolume: document.getElementById('ambientVolume'),
+    soundChips: Array.from(document.querySelectorAll('.sound-chip')),
+    todoForm: document.getElementById('todoForm'),
+    todoInput: document.getElementById('todoInput'),
+    todoList: document.getElementById('todoList'),
+    todoEmpty: document.getElementById('todoEmpty'),
+    todoSummary: document.getElementById('todoSummary'),
+    clearDoneTodosBtn: document.getElementById('clearDoneTodosBtn'),
+    dailyGoalBar: document.getElementById('dailyGoalBar'),
+    dailyGoalText: document.getElementById('dailyGoalText'),
+    dailyGoalInput: document.getElementById('dailyGoalInput'),
+    autoBreakToggle: document.getElementById('autoBreakToggle'),
+    focusIntegrityText: document.getElementById('focusIntegrityText'),
+    tabSwitchText: document.getElementById('tabSwitchText'),
   };
 
   const state = {
     authMode: 'login', // 'login' | 'register'
     googleEnabled: false,
     user: null,
+    sessionMode: 'study', // 'study' | 'break'
+    savedStudySeconds: 25 * 60,
     totalSeconds: 25 * 60,
     remainingSeconds: 25 * 60,
     status: 'idle', // 'idle' | 'running' | 'paused'
@@ -93,6 +121,14 @@
     tickIntervalId: null,
     stats: { sessionsCompleted: 0, totalFocusSeconds: 0 },
     audioCtx: null,
+    ambientType: 'off',
+    ambientNodes: null,
+    ambientGain: null,
+    todos: [],
+    dailyGoalMinutes: 120,
+    dailyStudiedMinutes: 0,
+    tabSwitches: 0,
+    notePreviewMode: false,
     notes: [],
     activeNoteId: null,
     noteSaveTimer: null,
@@ -116,6 +152,16 @@
     return payload;
   }
 
+  function showAuthHint(message) {
+    if (!message) {
+      elements.authHint.textContent = '';
+      elements.authHint.classList.add('hidden');
+      return;
+    }
+    elements.authHint.textContent = message;
+    elements.authHint.classList.remove('hidden');
+  }
+
   function showAuthError(message) {
     if (!message) {
       elements.authError.textContent = '';
@@ -133,17 +179,25 @@
     elements.registerTabBtn.classList.toggle('active', !isLogin);
     elements.loginTabBtn.setAttribute('aria-selected', String(isLogin));
     elements.registerTabBtn.setAttribute('aria-selected', String(!isLogin));
+    elements.identifierField.classList.toggle('hidden', !isLogin);
+    elements.emailField.classList.toggle('hidden', isLogin);
+    elements.usernameField.classList.toggle('hidden', isLogin);
+    elements.identifierLabel.textContent = 'Gmail or Username';
+    elements.authIdentifier.placeholder = 'you@gmail.com or username';
     elements.authSubmitBtn.textContent = isLogin ? 'Sign In' : 'Create Account';
     elements.authPassword.setAttribute(
       'autocomplete',
       isLogin ? 'current-password' : 'new-password'
     );
+    showAuthHint('');
     showAuthError('');
   }
 
   function showAuthGate() {
     clearTimerInterval();
+    stopAmbientSound();
     state.user = null;
+    state.sessionMode = 'study';
     state.status = 'idle';
     state.endTimestampMs = null;
     state.warningsUsed = 0;
@@ -152,17 +206,22 @@
     elements.appShell.classList.add('hidden');
     elements.authView.classList.remove('hidden');
     document.title = 'Sign In — StudyLock';
-    elements.authUsername.focus();
+    if (state.authMode === 'login') {
+      elements.authIdentifier.focus();
+    } else {
+      elements.authEmail.focus();
+    }
   }
 
   async function enterAuthenticatedApp(user, stats) {
     state.user = user;
     state.stats = stats || { sessionsCompleted: 0, totalFocusSeconds: 0 };
-    elements.userBadge.textContent = `@${user.username}`;
+    elements.userBadge.textContent = user.email ? user.email : `@${user.username}`;
     elements.authView.classList.add('hidden');
     elements.appShell.classList.remove('hidden');
     elements.authPassword.value = '';
     showAuthError('');
+    loadUserLabState();
     render();
     await loadNotesFromServer();
   }
@@ -172,7 +231,12 @@
   }
 
   function isStudyHoursLocked() {
-    return Boolean(state.user) && elements.strictModeToggle.checked && isSessionActive();
+    return (
+      Boolean(state.user) &&
+      state.sessionMode === 'study' &&
+      elements.strictModeToggle.checked &&
+      isSessionActive()
+    );
   }
 
   function formatDuration(totalSec) {
@@ -268,26 +332,43 @@
     const locked = isStudyHoursLocked();
 
     elements.appShell.classList.toggle('focus-active', state.status === 'running');
+    elements.sessionModeBadge.textContent =
+      state.sessionMode === 'break' ? 'BREAK PROTOCOL' : 'STUDY PROTOCOL';
+    elements.startBreakBtn.textContent =
+      state.sessionMode === 'break' ? 'Study Mode' : '5m Break';
+    elements.startBreakBtn.disabled = active && state.sessionMode === 'study';
 
     if (state.status === 'running') {
-      elements.statusPill.textContent = locked ? 'Study Hours Locked' : 'Focusing';
-      elements.statusPill.className = 'status-pill active';
-      elements.startPauseBtn.textContent = 'Pause';
-      elements.timerSubtext.textContent = locked
-        ? 'Focus lock active — 3 warnings protect this session'
-        : 'Study session in progress';
+      if (state.sessionMode === 'break') {
+        elements.statusPill.textContent = 'Recharge Break';
+        elements.statusPill.className = 'status-pill paused';
+        elements.startPauseBtn.textContent = 'Pause Break';
+        elements.timerSubtext.textContent = 'Unlocked recharge break in progress';
+      } else {
+        elements.statusPill.textContent = locked ? 'Study Hours Locked' : 'Focusing';
+        elements.statusPill.className = 'status-pill active';
+        elements.startPauseBtn.textContent = 'Pause';
+        elements.timerSubtext.textContent = locked
+          ? 'Focus lock active — 3 warnings protect this session'
+          : 'Study session in progress';
+      }
     } else if (state.status === 'paused') {
       elements.statusPill.textContent = locked ? 'Paused (Locked)' : 'Paused';
       elements.statusPill.className = 'status-pill paused';
-      elements.startPauseBtn.textContent = 'Resume Study';
+      elements.startPauseBtn.textContent =
+        state.sessionMode === 'break' ? 'Resume Break' : 'Resume Study';
       elements.timerSubtext.textContent = locked
         ? 'Timer paused — Study Hours lock still active'
         : 'Timer paused';
     } else {
-      elements.statusPill.textContent = 'Ready';
+      elements.statusPill.textContent = state.sessionMode === 'break' ? 'Break Ready' : 'Ready';
       elements.statusPill.className = 'status-pill';
-      elements.startPauseBtn.textContent = 'Start Study Hours';
-      elements.timerSubtext.textContent = 'Set a timer & start studying';
+      elements.startPauseBtn.textContent =
+        state.sessionMode === 'break' ? 'Start 5m Break' : 'Start Study Hours';
+      elements.timerSubtext.textContent =
+        state.sessionMode === 'break'
+          ? 'Recharge break ready (unlocked)'
+          : 'Set a timer & start studying';
     }
 
     elements.resetBtn.disabled = !active || locked;
@@ -334,7 +415,9 @@
 
   function setDuration(seconds, activePresetMinutes = null) {
     if (isSessionActive()) return;
+    state.sessionMode = 'study';
     const clamped = Math.max(1, Math.min(12 * 3600, Math.floor(seconds)));
+    state.savedStudySeconds = clamped;
     state.totalSeconds = clamped;
     state.remainingSeconds = clamped;
     state.warningsUsed = 0;
@@ -361,29 +444,73 @@
     state.endTimestampMs = null;
     state.warningsUsed = 0;
 
+    closeWarningModal();
+    playTone('complete');
+
+    if (state.sessionMode === 'break') {
+      state.sessionMode = 'study';
+      state.totalSeconds = state.savedStudySeconds;
+      state.remainingSeconds = state.savedStudySeconds;
+      render();
+      openInfoModal(
+        'BREAK COMPLETE',
+        'Recharge Complete',
+        'Break finished! Your study timer is ready for the next Study Hours session.'
+      );
+      return;
+    }
+
+    const completedSeconds = state.totalSeconds;
     try {
       const updated = await apiRequest('/api/stats/complete', {
         method: 'POST',
-        body: JSON.stringify({ durationSeconds: state.totalSeconds }),
+        body: JSON.stringify({ durationSeconds: completedSeconds }),
       });
       state.stats = updated;
     } catch {
       state.stats.sessionsCompleted += 1;
-      state.stats.totalFocusSeconds += state.totalSeconds;
+      state.stats.totalFocusSeconds += completedSeconds;
     }
 
-    closeWarningModal();
+    addDailyMinutes(Math.max(1, Math.round(completedSeconds / 60)));
     render();
-    playTone('complete');
 
     const topic = elements.taskInput.value.trim();
+    const offerBreak = elements.autoBreakToggle.checked;
     const msg = topic
-      ? `Great work! You completed "${topic}" (${formatDuration(state.totalSeconds)}).`
-      : `Great work! You completed your ${formatDuration(state.totalSeconds)} study session.`;
-    openInfoModal('SESSION COMPLETE', 'Study Hours Finished!', msg, () => {
-      state.remainingSeconds = state.totalSeconds;
-      render();
-    });
+      ? `Great work! You completed "${topic}" (${formatDuration(completedSeconds)}).`
+      : `Great work! You completed your ${formatDuration(completedSeconds)} study session.`;
+    openInfoModal(
+      'SESSION COMPLETE',
+      'Study Hours Finished!',
+      offerBreak ? `${msg} Ready for a 5-minute recharge break?` : msg,
+      () => {
+        if (offerBreak) {
+          switchToBreakMode();
+        } else {
+          state.remainingSeconds = state.totalSeconds;
+          render();
+        }
+      }
+    );
+  }
+
+  function switchToBreakMode() {
+    if (isSessionActive() && state.sessionMode === 'study') return;
+    clearTimerInterval();
+    state.status = 'idle';
+    state.endTimestampMs = null;
+    state.warningsUsed = 0;
+    if (state.sessionMode === 'study') {
+      state.sessionMode = 'break';
+      state.totalSeconds = 5 * 60;
+      state.remainingSeconds = 5 * 60;
+    } else {
+      state.sessionMode = 'study';
+      state.totalSeconds = state.savedStudySeconds;
+      state.remainingSeconds = state.savedStudySeconds;
+    }
+    render();
   }
 
   function tick() {
@@ -406,6 +533,10 @@
     }
     if (state.status === 'idle') {
       state.warningsUsed = 0;
+      if (state.sessionMode === 'study') {
+        state.tabSwitches = 0;
+        renderTelemetry();
+      }
     }
     state.status = 'running';
     state.endTimestampMs = Date.now() + state.remainingSeconds * 1000;
@@ -496,7 +627,7 @@
     closeWarningModal();
 
     if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
+      document.exitFullscreen().catch(() => { });
     }
 
     render();
@@ -537,17 +668,18 @@
 
   function toggleFullscreen() {
     if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
+      document.documentElement.requestFullscreen?.().catch(() => { });
     } else {
-      document.exitFullscreen?.().catch(() => {});
+      document.exitFullscreen?.().catch(() => { });
     }
   }
 
   // --- Auth Listeners ---
   elements.googleLoginBtn.addEventListener('click', () => {
+    showAuthHint('');
     if (!state.googleEnabled) {
       showAuthError(
-        'Google Sign-In is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env (see .env.example) and restart server.py.'
+        'Google OAuth is not configured yet. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET to .env and restart server.py.'
       );
       return;
     }
@@ -559,26 +691,48 @@
 
   elements.authForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const username = elements.authUsername.value.trim();
     const password = elements.authPassword.value;
-    if (username.length < 3) {
-      showAuthError('Username must be at least 3 characters.');
-      return;
-    }
-    if (password.length < 6) {
-      showAuthError('Password must be at least 6 characters.');
-      return;
+    let payload;
+    let endpoint;
+
+    if (state.authMode === 'login') {
+      const identifier = elements.authIdentifier.value.trim();
+      if (!identifier) {
+        showAuthError('Please enter your Gmail/email or username.');
+        return;
+      }
+      if (password.length < 6) {
+        showAuthError('Password must be at least 6 characters.');
+        return;
+      }
+      endpoint = '/api/auth/login';
+      payload = { identifier, password };
+    } else {
+      const email = elements.authEmail.value.trim();
+      const username = elements.authUsername.value.trim();
+      if (!email && !username) {
+        showAuthError('Please enter your Gmail/email address.');
+        return;
+      }
+      if (username && username.length < 3) {
+        showAuthError('Username must be at least 3 characters.');
+        return;
+      }
+      if (password.length < 6) {
+        showAuthError('Password must be at least 6 characters.');
+        return;
+      }
+      endpoint = '/api/auth/register';
+      payload = { email, username, password };
     }
 
     showAuthError('');
     elements.authSubmitBtn.disabled = true;
-    const endpoint =
-      state.authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
 
     try {
       const data = await apiRequest(endpoint, {
         method: 'POST',
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify(payload),
       });
       await enterAuthenticatedApp(data.user, data.stats);
     } catch (err) {
@@ -772,6 +926,8 @@
     elements.activeNoteMeta.textContent = `${formatBytes(note.size)}`;
 
     elements.noteTextEditor.classList.add('hidden');
+    elements.noteMarkdownPreview.classList.add('hidden');
+    elements.togglePreviewBtn.classList.add('hidden');
     elements.notePdfFrame.classList.add('hidden');
     elements.noteImageWrap.classList.add('hidden');
     elements.noteUnsupportedWrap.classList.add('hidden');
@@ -779,8 +935,15 @@
     const contentUrl = `/api/notes/${encodeURIComponent(note.id)}/content`;
 
     if (note.kind === 'text') {
-      elements.noteTextEditor.value = note.textContent || '';
-      elements.noteTextEditor.classList.remove('hidden');
+      elements.togglePreviewBtn.classList.remove('hidden');
+      elements.togglePreviewBtn.textContent = state.notePreviewMode ? 'Edit' : 'Preview';
+      if (state.notePreviewMode) {
+        elements.noteMarkdownPreview.innerHTML = renderSafeMarkdown(note.textContent || '');
+        elements.noteMarkdownPreview.classList.remove('hidden');
+      } else {
+        elements.noteTextEditor.value = note.textContent || '';
+        elements.noteTextEditor.classList.remove('hidden');
+      }
     } else if (note.kind === 'pdf') {
       elements.notePdfFrame.src = contentUrl;
       elements.notePdfFrame.classList.remove('hidden');
@@ -863,6 +1026,7 @@
         }),
       });
       state.notes.unshift(res.note);
+      state.notePreviewMode = false;
       selectNote(res.note.id);
       elements.noteTextEditor.focus();
     } catch (err) {
@@ -975,6 +1139,371 @@
 
   elements.downloadNoteBtn.addEventListener('click', downloadActiveNote);
   elements.deleteNoteBtn.addEventListener('click', deleteActiveNote);
+  elements.togglePreviewBtn.addEventListener('click', () => {
+    state.notePreviewMode = !state.notePreviewMode;
+    renderActiveNote();
+  });
+  elements.startBreakBtn.addEventListener('click', switchToBreakMode);
+
+  // --- Safe Markdown Preview ---
+  function escapeHtml(raw) {
+    return String(raw)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatInlineMd(escapedLine) {
+    return escapedLine
+      .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  }
+
+  function renderSafeMarkdown(source) {
+    const safe = escapeHtml(source || '');
+    if (!safe.trim()) {
+      return '<p class="note-meta">Nothing written yet. Click <strong>Edit</strong> to start typing.</p>';
+    }
+    const lines = safe.split('\n');
+    const out = [];
+    let inCode = false;
+    let inList = false;
+
+    const closeList = () => {
+      if (inList) {
+        out.push('</ul>');
+        inList = false;
+      }
+    };
+
+    for (const line of lines) {
+      if (line.trim().startsWith('```')) {
+        closeList();
+        if (!inCode) {
+          inCode = true;
+          out.push('<pre><code>');
+        } else {
+          inCode = false;
+          out.push('</code></pre>');
+        }
+        continue;
+      }
+      if (inCode) {
+        out.push(`${line}\n`);
+        continue;
+      }
+      if (line.startsWith('### ')) {
+        closeList();
+        out.push(`<h3>${formatInlineMd(line.slice(4))}</h3>`);
+      } else if (line.startsWith('## ')) {
+        closeList();
+        out.push(`<h2>${formatInlineMd(line.slice(3))}</h2>`);
+      } else if (line.startsWith('# ')) {
+        closeList();
+        out.push(`<h1>${formatInlineMd(line.slice(2))}</h1>`);
+      } else if (line.startsWith('&gt; ')) {
+        closeList();
+        out.push(`<blockquote>${formatInlineMd(line.slice(5))}</blockquote>`);
+      } else if (line.startsWith('- ') || line.startsWith('* ')) {
+        if (!inList) {
+          inList = true;
+          out.push('<ul>');
+        }
+        out.push(`<li>${formatInlineMd(line.slice(2))}</li>`);
+      } else if (!line.trim()) {
+        closeList();
+      } else {
+        closeList();
+        out.push(`<p>${formatInlineMd(line)}</p>`);
+      }
+    }
+    closeList();
+    if (inCode) out.push('</code></pre>');
+    return out.join('');
+  }
+
+  // --- Ambient Focus Soundscape Synth (Web Audio API) ---
+  function stopAmbientSound() {
+    if (state.ambientNodes) {
+      state.ambientNodes.forEach((node) => {
+        try {
+          node.stop?.();
+          node.disconnect?.();
+        } catch {
+          // Ignore already-stopped nodes
+        }
+      });
+      state.ambientNodes = null;
+    }
+    if (state.ambientGain) {
+      try {
+        state.ambientGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      state.ambientGain = null;
+    }
+  }
+
+  function startAmbientSound(type) {
+    stopAmbientSound();
+    state.ambientType = type;
+    elements.soundChips.forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.sound === type);
+    });
+    const labels = { off: 'Off', rain: 'Rain', gamma: '40Hz', drone: 'Pad' };
+    elements.ambientStatus.textContent = labels[type] || 'Off';
+
+    if (type === 'off') return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      if (!state.audioCtx) state.audioCtx = new AudioCtx();
+      if (state.audioCtx.state === 'suspended') state.audioCtx.resume();
+      const ctx = state.audioCtx;
+      const masterGain = ctx.createGain();
+      const volume = (Number(elements.ambientVolume.value) || 35) / 100;
+      masterGain.gain.setValueAtTime(volume * 0.25, ctx.currentTime);
+      masterGain.connect(ctx.destination);
+      state.ambientGain = masterGain;
+
+      const nodes = [];
+      if (type === 'rain') {
+        const bufferSize = ctx.sampleRate * 2;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        let lastOut = 0;
+        for (let i = 0; i < bufferSize; i += 1) {
+          const white = Math.random() * 2 - 1;
+          lastOut = (lastOut + 0.02 * white) / 1.02;
+          data[i] = lastOut * 3.5;
+        }
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(700, ctx.currentTime);
+        source.connect(filter);
+        filter.connect(masterGain);
+        source.start();
+        nodes.push(source, filter);
+      } else if (type === 'gamma') {
+        [200, 240].forEach((freq) => {
+          const osc = ctx.createOscillator();
+          const oscGain = ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, ctx.currentTime);
+          oscGain.gain.setValueAtTime(0.35, ctx.currentTime);
+          osc.connect(oscGain);
+          oscGain.connect(masterGain);
+          osc.start();
+          nodes.push(osc, oscGain);
+        });
+      } else if (type === 'drone') {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(360, ctx.currentTime);
+        filter.connect(masterGain);
+        nodes.push(filter);
+        [110, 164.81, 220].forEach((freq) => {
+          const osc = ctx.createOscillator();
+          const oscGain = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(freq, ctx.currentTime);
+          oscGain.gain.setValueAtTime(0.22, ctx.currentTime);
+          osc.connect(oscGain);
+          oscGain.connect(filter);
+          osc.start();
+          nodes.push(osc, oscGain);
+        });
+      }
+      state.ambientNodes = nodes;
+    } catch {
+      // Ignore Web Audio blocks
+    }
+  }
+
+  elements.soundChips.forEach((chip) => {
+    chip.addEventListener('click', () => startAmbientSound(chip.dataset.sound || 'off'));
+  });
+
+  elements.ambientVolume.addEventListener('input', () => {
+    if (state.ambientGain && state.audioCtx) {
+      const volume = (Number(elements.ambientVolume.value) || 0) / 100;
+      state.ambientGain.gain.setValueAtTime(volume * 0.25, state.audioCtx.currentTime);
+    }
+  });
+
+  // --- Micro-Tasks, Daily Goal & Telemetry (Per-User Local Persistence) ---
+  function todayKey() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function userStorageKey(suffix) {
+    return `studylock_${suffix}_${state.user ? state.user.id : 'anon'}`;
+  }
+
+  function loadUserLabState() {
+    try {
+      const savedTodos = JSON.parse(localStorage.getItem(userStorageKey('todos')) || '[]');
+      state.todos = Array.isArray(savedTodos) ? savedTodos : [];
+    } catch {
+      state.todos = [];
+    }
+
+    try {
+      const savedGoal = Number(localStorage.getItem(userStorageKey('goal')) || 120);
+      state.dailyGoalMinutes = Math.max(15, Math.min(600, savedGoal || 120));
+    } catch {
+      state.dailyGoalMinutes = 120;
+    }
+    elements.dailyGoalInput.value = String(state.dailyGoalMinutes);
+
+    try {
+      const dailyObj = JSON.parse(localStorage.getItem(userStorageKey('daily')) || '{}');
+      state.dailyStudiedMinutes = dailyObj.date === todayKey() ? Number(dailyObj.minutes) || 0 : 0;
+    } catch {
+      state.dailyStudiedMinutes = 0;
+    }
+
+    state.tabSwitches = 0;
+    renderTodos();
+    renderDailyGoal();
+    renderTelemetry();
+  }
+
+  function saveTodos() {
+    try {
+      localStorage.setItem(userStorageKey('todos'), JSON.stringify(state.todos));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  function addDailyMinutes(mins) {
+    state.dailyStudiedMinutes += mins;
+    try {
+      localStorage.setItem(
+        userStorageKey('daily'),
+        JSON.stringify({ date: todayKey(), minutes: state.dailyStudiedMinutes })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    renderDailyGoal();
+  }
+
+  function renderDailyGoal() {
+    const goal = Math.max(15, state.dailyGoalMinutes);
+    const pct = Math.min(100, Math.round((state.dailyStudiedMinutes / goal) * 100));
+    elements.dailyGoalText.textContent = `${state.dailyStudiedMinutes} / ${goal}m`;
+    elements.dailyGoalBar.style.width = `${pct}%`;
+  }
+
+  function renderTelemetry() {
+    elements.tabSwitchText.textContent = String(state.tabSwitches);
+    const score = Math.max(40, 100 - state.tabSwitches * 10);
+    elements.focusIntegrityText.textContent = `${score}% Focus`;
+  }
+
+  function renderTodos() {
+    Array.from(elements.todoList.querySelectorAll('.todo-item')).forEach((el) => el.remove());
+    elements.todoEmpty.classList.toggle('hidden', state.todos.length > 0);
+    const doneCount = state.todos.filter((t) => t.done).length;
+    elements.todoSummary.textContent = `${doneCount} / ${state.todos.length}`;
+
+    state.todos.forEach((item) => {
+      const li = document.createElement('li');
+      li.className = `todo-item${item.done ? ' done' : ''}`;
+
+      const label = document.createElement('label');
+      label.className = 'todo-label';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = Boolean(item.done);
+      cb.addEventListener('change', () => {
+        item.done = cb.checked;
+        saveTodos();
+        renderTodos();
+      });
+
+      const span = document.createElement('span');
+      span.textContent = item.text;
+
+      label.appendChild(cb);
+      label.appendChild(span);
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'todo-del-btn';
+      delBtn.setAttribute('aria-label', 'Delete task');
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', () => {
+        state.todos = state.todos.filter((t) => t.id !== item.id);
+        saveTodos();
+        renderTodos();
+      });
+
+      li.appendChild(label);
+      li.appendChild(delBtn);
+      elements.todoList.appendChild(li);
+    });
+  }
+
+  elements.todoForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const text = elements.todoInput.value.trim();
+    if (!text) return;
+    state.todos.unshift({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      done: false,
+    });
+    elements.todoInput.value = '';
+    saveTodos();
+    renderTodos();
+  });
+
+  elements.clearDoneTodosBtn.addEventListener('click', () => {
+    state.todos = state.todos.filter((t) => !t.done);
+    saveTodos();
+    renderTodos();
+  });
+
+  elements.dailyGoalInput.addEventListener('change', () => {
+    const val = Math.max(15, Math.min(600, Number(elements.dailyGoalInput.value) || 120));
+    state.dailyGoalMinutes = val;
+    elements.dailyGoalInput.value = String(val);
+    try {
+      localStorage.setItem(userStorageKey('goal'), String(val));
+    } catch {
+      // Ignore
+    }
+    renderDailyGoal();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && state.status === 'running' && state.sessionMode === 'study') {
+      state.tabSwitches += 1;
+      renderTelemetry();
+    }
+  });
+
+  const navLinks = Array.from(document.querySelectorAll('.nav-link'));
+  navLinks.forEach((link) => {
+    link.addEventListener('click', () => {
+      navLinks.forEach((item) => item.classList.remove('active'));
+      link.classList.add('active');
+    });
+  });
 
   async function loadNotesFromServer() {
     try {
