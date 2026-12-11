@@ -1,0 +1,5 @@
+studylock.db
+studylock.db-journal
+__pycache__/
+*.pyc
+.env

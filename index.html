@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>StudyLock — Focus Timer &amp; Study Hours Guard</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-canvas" aria-hidden="true"></div>
+
+  <!-- Auth Gate (Sign In / Create Account) -->
+  <main class="auth-shell" id="authView" aria-label="StudyLock Authentication">
+    <section class="glass-card auth-card">
+      <div class="auth-logo" aria-hidden="true">
+        <svg viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 30 C18 20, 18 12, 18 6 C24 11, 24 20, 18 30 Z" />
+          <path d="M16.5 27 C10 23, 7 15, 9 10 C14 13, 16 19, 16.5 27 Z" />
+          <path d="M19.5 27 C26 23, 29 15, 27 10 C22 13, 20 19, 19.5 27 Z" />
+        </svg>
+      </div>
+      <h1 class="auth-title">StudyLock</h1>
+      <p class="auth-subtitle">Enter your Focus Sanctuary to track Study Hours and keep personal notes.</p>
+
+      <button type="button" class="btn btn-google btn-full" id="googleLoginBtn">
+        <svg class="google-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#EA4335" d="M12 10.2v3.9h5.4c-.2 1.3-1.5 3.9-5.4 3.9-3.2 0-5.9-2.7-5.9-6s2.7-6 5.9-6c1.8 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"/>
+          <path fill="#34A853" d="M3.6 7.3l3.2 2.3C7.7 7.8 9.7 6.5 12 6.5c1.8 0 3.1.8 3.8 1.5l2.6-2.5C16.7 3.4 14.6 2.5 12 2.5c-3.7 0-6.9 2.1-8.4 4.8z"/>
+          <path fill="#FBBC05" d="M12 21.5c2.5 0 4.6-.8 6.2-2.3l-2.9-2.4c-.8.5-1.8.9-3.3.9-2.6 0-4.8-1.7-5.6-4.1l-3.2 2.5c1.5 3.1 4.8 5.4 8.8 5.4z"/>
+          <path fill="#4285F4" d="M21.1 12.2c0-.6-.1-1.1-.2-1.6H12v3.9h5.4c-.3 1.3-1.1 2.4-2.1 3.1l2.9 2.4c1.7-1.6 2.9-4 2.9-7.8z"/>
+        </svg>
+        <span>Continue with Google</span>
+      </button>
+
+      <div class="auth-divider"><span>or use username</span></div>
+
+      <div class="auth-tabs" role="tablist" aria-label="Authentication mode">
+        <button type="button" class="auth-tab active" id="loginTabBtn" role="tab" aria-selected="true">Sign In</button>
+        <button type="button" class="auth-tab" id="registerTabBtn" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <form class="auth-form" id="authForm" novalidate>
+        <label class="auth-field">
+          <span>Username</span>
+          <input
+            type="text"
+            id="authUsername"
+            name="username"
+            placeholder="e.g., zaid_study"
+            autocomplete="username"
+            minlength="3"
+            maxlength="32"
+            required
+          />
+        </label>
+
+        <label class="auth-field">
+          <span>Password</span>
+          <input
+            type="password"
+            id="authPassword"
+            name="password"
+            placeholder="At least 6 characters"
+            autocomplete="current-password"
+            minlength="6"
+            required
+          />
+        </label>
+
+        <div class="auth-error hidden" id="authError" role="alert"></div>
+
+        <button type="submit" class="btn btn-sage-pill btn-full" id="authSubmitBtn">Sign In</button>
+      </form>
+    </section>
+  </main>
+
+  <div class="app-shell hidden" id="appShell">
+    <div class="container">
+      <!-- Top Minimal Glass Bar -->
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-leaf" aria-hidden="true">
+            <svg viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 23 C14 16, 14 10, 14 5 C19 9, 19 16, 14 23 Z" />
+              <path d="M13 21 C8 18, 6 12, 7 8 C11 10, 12.5 15, 13 21 Z" />
+              <path d="M15 21 C20 18, 22 12, 21 8 C17 10, 15.5 15, 15 21 Z" />
+            </svg>
+          </span>
+          <span class="brand-name">StudyLock</span>
+          <span class="status-pill" id="statusPill">Ready</span>
+        </div>
+
+        <div class="top-actions">
+          <span class="user-pill" id="userBadge">@student</span>
+          <button type="button" class="btn btn-glass-sm" id="logoutBtn" title="Sign out of StudyLock">
+            Sign Out
+          </button>
+          <button type="button" class="btn btn-glass-sm" id="fullscreenBtn" title="Toggle distraction-free fullscreen">
+            Fullscreen
+          </button>
+          <button type="button" class="btn btn-danger-glass" id="closeAppBtn" title="Close or exit study session">
+            Close App
+          </button>
+        </div>
+      </header>
+
+      <!-- Search / Topic Pill Bar -->
+      <div class="topic-bar">
+        <span class="topic-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <circle cx="11" cy="11" r="7" />
+            <path d="M20 20 L16.2 16.2" />
+          </svg>
+        </span>
+        <label class="sr-only" for="taskInput">Current study topic</label>
+        <input
+          type="text"
+          id="taskInput"
+          class="task-input"
+          placeholder="Set your current study topic (e.g., Organic Chemistry, System Design)..."
+          maxlength="80"
+        />
+      </div>
+
+      <!-- Frosted Botanical Hero Card -->
+      <section class="glass-card hero-card" aria-label="StudyLock Focus Hero">
+        <div class="hero-copy">
+          <div class="hero-eyebrow">Focus Sanctuary</div>
+          <h1 class="hero-title">Bring Deep<br />Focus to Life</h1>
+          <p class="hero-subtitle">
+            Curated study timers with strict Study Hours protection. Attempting to close the app triggers
+            3 strict “You are in Study Hours!!” warnings before exit unlocks on the 4th attempt.
+          </p>
+
+          <div class="primary-controls">
+            <button type="button" class="btn btn-sage-pill" id="startPauseBtn">Start Study Hours</button>
+            <button type="button" class="btn btn-glass" id="resetBtn" disabled>Reset</button>
+          </div>
+        </div>
+
+        <div class="hero-timer-panel" aria-label="Study Timer">
+          <div class="ring-container">
+            <svg class="progress-ring" viewBox="0 0 260 260" aria-hidden="true">
+              <circle class="ring-track" cx="130" cy="130" r="114" />
+              <circle class="ring-progress" id="ringProgress" cx="130" cy="130" r="114" />
+            </svg>
+            <div class="timer-readout">
+              <div class="time-display" id="timeDisplay" aria-live="polite">25:00</div>
+              <div class="timer-subtext" id="timerSubtext">Set a timer &amp; start studying</div>
+            </div>
+          </div>
+
+          <div class="warning-tracker" id="warningTracker" aria-label="Close warning counter">
+            <span class="tracker-label">Strict Warnings</span>
+            <div class="warning-pips" aria-hidden="true">
+              <span class="pip" id="pip1"></span>
+              <span class="pip" id="pip2"></span>
+              <span class="pip" id="pip3"></span>
+            </div>
+            <span class="tracker-count" id="warningCountText">0 / 3</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4-Tile Glass Preset Strip -->
+      <section class="preset-strip" role="group" aria-label="Quick duration presets">
+        <button type="button" class="preset-btn" data-minutes="15">
+          <span class="preset-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </span>
+          <strong>15m</strong>
+          <span>Quick Review</span>
+        </button>
+
+        <button type="button" class="preset-btn active" data-minutes="25">
+          <span class="preset-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 20 C12 13, 12 8, 12 4 C16 7, 16 14, 12 20 Z" />
+              <path d="M11 18 C7 15, 6 11, 7 8 C10 9, 11 13, 11 18 Z" />
+            </svg>
+          </span>
+          <strong>25m</strong>
+          <span>Pomodoro</span>
+        </button>
+
+        <button type="button" class="preset-btn" data-minutes="50">
+          <span class="preset-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M5 12 H19 M12 5 V19" />
+              <circle cx="12" cy="12" r="8.5" />
+            </svg>
+          </span>
+          <strong>50m</strong>
+          <span>Deep Work</span>
+        </button>
+
+        <button type="button" class="preset-btn" data-minutes="90">
+          <span class="preset-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7 V12 L15.5 14" />
+            </svg>
+          </span>
+          <strong>90m</strong>
+          <span>Ultra Focus</span>
+        </button>
+      </section>
+
+      <!-- 3-Column Glass Cards Grid -->
+      <section class="glass-grid" aria-label="Custom Timer, Focus Settings, and Stats">
+        <!-- Card 1: Custom Timer -->
+        <article class="glass-card panel-card">
+          <div class="panel-head">
+            <h2>Custom Timer</h2>
+            <span class="panel-tag">Duration</span>
+          </div>
+          <p class="panel-desc">Choose exact hours, minutes, or seconds before starting.</p>
+
+          <div class="duration-inputs">
+            <label class="num-field">
+              <span>Hrs</span>
+              <input type="number" id="customHours" min="0" max="12" value="0" />
+            </label>
+            <label class="num-field">
+              <span>Min</span>
+              <input type="number" id="customMinutes" min="0" max="59" value="25" />
+            </label>
+            <label class="num-field">
+              <span>Sec</span>
+              <input type="number" id="customSeconds" min="0" max="59" value="0" />
+            </label>
+          </div>
+          <button type="button" class="btn btn-glass btn-full" id="applyCustomBtn">Apply Custom Time</button>
+        </article>
+
+        <!-- Card 2: Focus Mode Controls -->
+        <article class="glass-card panel-card">
+          <div class="panel-head">
+            <h2>Focus Guard</h2>
+            <span class="panel-tag">Protection</span>
+          </div>
+          <label class="toggle-row" for="strictModeToggle">
+            <div>
+              <strong>Strict Study Hours Lock</strong>
+              <p>Blocks close until 3 strict warnings fire</p>
+            </div>
+            <input type="checkbox" id="strictModeToggle" checked />
+          </label>
+          <label class="toggle-row" for="soundToggle">
+            <div>
+              <strong>Warning &amp; Finish Chime</strong>
+              <p>Gentle audio cues during study</p>
+            </div>
+            <input type="checkbox" id="soundToggle" checked />
+          </label>
+          <p class="panel-footnote">
+            Browser <code>beforeunload</code> also protects the tab against accidental closes during Study Hours.
+          </p>
+        </article>
+
+        <!-- Card 3: Focus Progress -->
+        <article class="glass-card panel-card">
+          <div class="panel-head">
+            <h2>Focus Progress</h2>
+            <span class="panel-tag">Saved</span>
+          </div>
+          <p class="panel-desc">Your completed sessions and focus minutes persist locally.</p>
+
+          <div class="stats-box">
+            <div class="stat">
+              <span class="stat-value" id="sessionsCompleted">0</span>
+              <span class="stat-label">Sessions Done</span>
+            </div>
+            <div class="stat">
+              <span class="stat-value" id="minutesStudied">0m</span>
+              <span class="stat-label">Focus Time</span>
+            </div>
+          </div>
+
+          <a href="#studyNotesSection" class="btn btn-sage-outline btn-full">Jump to Study Notes</a>
+        </article>
+      </section>
+
+      <!-- Study Notes Section (Leafora Cart-Style Frosted List + Viewer) -->
+      <section class="glass-card notes-card" id="studyNotesSection" aria-label="Study Notes">
+        <div class="notes-header">
+          <div class="notes-title-group">
+            <h2>Study Notes</h2>
+            <span class="status-pill" id="notesCountPill">0 files</span>
+          </div>
+          <div class="notes-actions">
+            <input
+              type="file"
+              id="noteFileInput"
+              class="sr-only"
+              multiple
+              accept=".txt,.md,.markdown,.pdf,.png,.jpg,.jpeg,.webp,.gif,.svg,.csv,.json,.log,text/*,application/pdf,image/*"
+            />
+            <button type="button" class="btn btn-glass" id="newQuickNoteBtn">+ Quick Note</button>
+            <button type="button" class="btn btn-sage-pill btn-compact" id="uploadNotesBtn">Upload Notes</button>
+          </div>
+        </div>
+
+        <div class="drop-zone" id="notesDropZone" tabindex="0" role="button" aria-label="Upload notes by clicking or dragging files here">
+          <p><strong>Drop your notes here</strong> or click to browse</p>
+          <span>Supports TXT, Markdown (.md), PDF, and images (PNG, JPG, WebP) — saved locally in your browser</span>
+        </div>
+
+        <div class="notes-workspace">
+          <div class="notes-list" id="notesList" role="list" aria-label="Uploaded notes">
+            <div class="notes-empty-list" id="notesEmptyList">No notes uploaded yet.</div>
+          </div>
+
+          <div class="note-viewer" id="noteViewer">
+            <div class="note-viewer-placeholder" id="noteViewerPlaceholder">
+              Upload a file or create a quick note to view it here while you study.
+            </div>
+
+            <div class="note-viewer-active hidden" id="noteViewerActive">
+              <div class="note-viewer-bar">
+                <div>
+                  <span class="note-type-badge" id="activeNoteBadge">TXT</span>
+                  <strong id="activeNoteName">Note</strong>
+                  <span class="note-meta" id="activeNoteMeta"></span>
+                </div>
+                <div class="note-viewer-actions">
+                  <button type="button" class="btn btn-glass-sm" id="downloadNoteBtn">Download</button>
+                  <button type="button" class="btn btn-danger-glass btn-sm" id="deleteNoteBtn">Delete</button>
+                </div>
+              </div>
+
+              <textarea
+                id="noteTextEditor"
+                class="note-text-editor hidden"
+                placeholder="Write or edit your study notes here..."
+                aria-label="Note content editor"
+              ></textarea>
+
+              <iframe
+                id="notePdfFrame"
+                class="note-pdf-frame hidden"
+                title="Uploaded PDF Note"
+              ></iframe>
+
+              <div id="noteImageWrap" class="note-image-wrap hidden">
+                <img id="noteImagePreview" alt="Uploaded study note" />
+              </div>
+
+              <div id="noteUnsupportedWrap" class="note-viewer-placeholder hidden">
+                Preview is not available for this file type. Use <strong>Download</strong> to open it.
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <footer class="app-footer">
+        StudyLock — Dark Botanical Focus Sanctuary
+      </footer>
+    </div>
+  </div>
+
+  <!-- Strict Warning Modal -->
+  <div class="modal-backdrop hidden" id="warningModal" role="alertdialog" aria-modal="true" aria-labelledby="warningTitle" aria-describedby="warningMessage">
+    <div class="modal-card" id="warningModalCard">
+      <div class="warning-badge" id="warningBadge">STRICT WARNING 1 OF 3</div>
+      <h2 id="warningTitle">You are in Study Hours!!</h2>
+      <p id="warningMessage" class="warning-subtext">
+        Closing the app is restricted during Focus Mode. Stay on task until your timer finishes.
+      </p>
+      <div class="modal-pips" aria-hidden="true">
+        <span class="modal-pip" id="modalPip1"></span>
+        <span class="modal-pip" id="modalPip2"></span>
+        <span class="modal-pip" id="modalPip3"></span>
+      </div>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-sage-pill" id="returnToStudyBtn">Back to Studying</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Exit / Completion Modal -->
+  <div class="modal-backdrop hidden" id="infoModal" role="dialog" aria-modal="true" aria-labelledby="infoTitle">
+    <div class="modal-card modal-card-info">
+      <div class="info-badge" id="infoBadge">SESSION UPDATE</div>
+      <h2 id="infoTitle">Study Session Ended</h2>
+      <p id="infoMessage" class="warning-subtext"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-sage-pill" id="infoCloseBtn">OK</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
